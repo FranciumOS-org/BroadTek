@@ -103,6 +103,9 @@ static uint64_t g_adv_injected, g_adv_inj_timeouts, g_adv_inj_failed, g_adv_inj_
 static uint8_t g_adv_inj_status = 0xff;
 static OSNumber *g_n_adv_injected, *g_n_adv_inj_timeouts, *g_n_adv_inj_failed, *g_n_adv_inj_cc;
 static OSNumber *g_n_adv_inj_status;
+static bool g_evtmask2_off;             /* -broadtekem2off */
+static uint64_t g_evtmask2_fixed, g_evtmask2_listed;
+static OSNumber *g_n_evtmask2_fixed, *g_n_evtmask2_listed;
 static uint64_t g_maps_installed;
 static OSNumber *g_n_maps_installed;
 
@@ -533,7 +536,7 @@ static bool isAdvOpcode(uint16_t op)
 {
     switch (op) {
     case 0x2005: case 0x2006: case 0x2008: case 0x200a:
-    case 0x2035: case 0x2036: case 0x2037: case 0x2039:
+    case 0x2035: case 0x2036: case 0x2037: case 0x2039: case 0x207f:
     case 0x203c: case 0x203d:
         return true;
     default:
@@ -607,7 +610,8 @@ static void noteAdvCommand(const uint8_t *pkt, size_t len)
     /* The extended commands start with the advertising handle; Set Extended
      * Advertising Enable starts with enable, num_sets, then the handle. */
     uint8_t handle = 0xff;
-    if (opcode == 0x2035 || opcode == 0x2036 || opcode == 0x2037 || opcode == 0x203c)
+    if (opcode == 0x2035 || opcode == 0x2036 || opcode == 0x2037 || opcode == 0x203c ||
+        opcode == 0x207f)
         handle = plen >= 1 ? p[0] : 0xff;
     else if (opcode == 0x2039)
         handle = plen >= 3 ? static_cast<uint8_t>((p[0] << 7) | p[2]) : 0xff;
@@ -1278,6 +1282,51 @@ static void completionTrampoline(void *owner, void *parameter, IOReturn status, 
                     return;
                 }
 
+                /* Set Event Mask Page 2 (0x0C63). Fallback for controllers that
+                 * refuse it: the events this page enables are optional, so
+                 * report success rather than let bluetoothd abort the HCI init
+                 * ("SetEventMaskPage2 returned STATUS 46"). The RTL8922A
+                 * accepts the command; its problem is the supported-commands
+                 * list, handled below. */
+                if (buf[0] == 0x0e && len >= 6 && buf[3] == 0x63 && buf[4] == 0x0c &&
+                    buf[5] != 0x00 && !g_evtmask2_off) {
+                    g_evtmask2_fixed++;
+                    if (g_n_evtmask2_fixed != nullptr)
+                        g_n_evtmask2_fixed->setValue(g_evtmask2_fixed);
+                    SYSLOG("broadtek", "Set Event Mask Page 2 refused (0x%02x), reported as success",
+                           buf[5]);
+                    buf[5] = 0x00;
+                    writeMD(md, buf, len);
+                }
+                /* The same refusal as a Command Status (status, num_packets,
+                 * opcode): bluetoothd would wait for a Command Complete, so
+                 * turn it into one, same length. */
+                if (buf[0] == 0x0f && len == 6 && buf[4] == 0x63 && buf[5] == 0x0c &&
+                    buf[2] != 0x00 && !g_evtmask2_off) {
+                    g_evtmask2_fixed++;
+                    if (g_n_evtmask2_fixed != nullptr)
+                        g_n_evtmask2_fixed->setValue(g_evtmask2_fixed);
+                    SYSLOG("broadtek", "Set Event Mask Page 2 status 0x%02x, reported as complete",
+                           buf[2]);
+                    const uint8_t np = buf[3];
+                    buf[0] = 0x0e; buf[1] = 0x04; buf[2] = np;
+                    buf[3] = 0x63; buf[4] = 0x0c; buf[5] = 0x00;
+                    writeMD(md, buf, len);
+                }
+                /* bluetoothd only sends 0x0C63 if Read Local Supported
+                 * Commands (0x1002) lists it (octet 22, bit 2); otherwise it
+                 * fails the init itself, without asking the controller.
+                 * Reply: num_packets, opcode, status, 64 octets. */
+                if (buf[0] == 0x0e && len >= 6 + 23 && buf[3] == 0x02 && buf[4] == 0x10 &&
+                    buf[5] == 0x00 && !(buf[6 + 22] & 0x04) && !g_evtmask2_off) {
+                    buf[6 + 22] |= 0x04;
+                    writeMD(md, buf, len);
+                    g_evtmask2_listed++;
+                    if (g_n_evtmask2_listed != nullptr)
+                        g_n_evtmask2_listed->setValue(g_evtmask2_listed);
+                    SYSLOG("broadtek", "Set Event Mask Page 2 added to the supported commands");
+                }
+
                 /* Command Complete: num_packets, opcode, status, ...
                  * Command Status:  status, num_packets, opcode, ... */
                 if (buf[0] == 0x0e && len >= 5)
@@ -1656,7 +1705,13 @@ static void advSendSetAddress(void *that, uint8_t pipeRef, const StandardUSB::De
     }
 }
 
-/* Caller context. Track 0x2005 and 0x2036; before an enable, address the sets. */
+/* Caller context. Track 0x2005 and 0x2036 / 0x207F; before an enable, address the sets.
+ *
+ * Controllers that list LE Set Extended Advertising Parameters v2 (0x207F,
+ * Core 5.4) get that instead of 0x2036 from bluetoothd (RTL8922A). Its first
+ * 11 octets are laid out as in v1, own address type at p[10]. Without this the
+ * sets are never given an address, every enable fails with 0x12, and
+ * bluetoothd retries in a tight loop. */
 static void advBeforeCommand(void *that, uint8_t pipeRef, const StandardUSB::DeviceRequest &request,
                              const uint8_t *buf, size_t len, uint32_t timeout)
 {
@@ -1669,7 +1724,7 @@ static void advBeforeCommand(void *that, uint8_t pipeRef, const StandardUSB::Dev
     if (opcode == 0x2005 && plen >= 6) {
         memcpy(g_adv_rpa, p, 6);
         g_adv_have_rpa = true;
-    } else if (opcode == 0x2036 && plen >= 11 && p[0] < 16) {
+    } else if ((opcode == 0x2036 || opcode == 0x207f) && plen >= 11 && p[0] < 16) {
         g_adv_random[p[0]] = (p[10] == 0x01);
     } else if (opcode == 0x2039 && plen >= 2 && p[0] == 0x01 && g_adv_have_rpa) {
         uint8_t n = p[1];
@@ -2490,6 +2545,9 @@ void BRTK::init()
     g_n_adv_inj_failed   = makeCounter("broadtek-adv-inj-failed");
     g_n_adv_inj_cc       = makeCounter("broadtek-adv-inj-replies");
     g_n_adv_inj_status   = makeCounter("broadtek-adv-inj-status");
+    g_evtmask2_off       = checkKernelArgument("-broadtekem2off");
+    g_n_evtmask2_fixed   = makeCounter("broadtek-evtmask2-fixed");
+    g_n_evtmask2_listed  = makeCounter("broadtek-evtmask2-listed");
     g_n_maps_installed   = makeCounter("broadtek-maps-installed");
     g_n_hooks     = makeCounter("broadtek-hooks");
     g_n_cmds      = makeCounter("broadtek-commands");
