@@ -89,6 +89,9 @@ static IOSimpleLock *g_lock;
 static bool g_adv_addr;
 /* Set once an Intel Bluetooth device appears on USB (or by -broadtekintel). */
 static volatile bool g_intel;
+/* -broadtekready: the link-ready reports (below) on any controller, without
+ * the rest of the Intel fixes. Realtek RTL8821C needs them for BLE HID. */
+static volatile bool g_ready_any;
 static volatile SInt32 g_intel_inj_pending;
 static OSNumber *g_n_intel_pages;
 /* Completion context: the link-ready reports (below). Returns the new length
@@ -1247,7 +1250,7 @@ static void completionTrampoline(void *owner, void *parameter, IOReturn status, 
 
                 /* Intel: link-ready reports, and the replies to our own
                  * commands that become them. */
-                if (g_intel) {
+                if (g_intel || g_ready_any) {
                     size_t nl = intelOnEvent(buf, len, room);
                     if (nl != 0) {
                         writeMD(md, buf, nl);
@@ -2019,7 +2022,7 @@ static IOReturn onUserClientControlRequest(void *that, uint8_t pipeRef,
             noteConnTarget(buf, len);
             advBeforeCommand(that, pipeRef, request, buf, len, timeout);
             bool intelEdited = intelBeforeCommand(that, pipeRef, request, buf, len, timeout);
-            if (g_intel) intelNoteClient(that, pipeRef, request, timeout);
+            if (g_intel || g_ready_any) intelNoteClient(that, pipeRef, request, timeout);
 
             if (g_rw_cmds || intelEdited) {
                 /* A digest rather than a second 260-byte buffer on the stack.
@@ -2476,6 +2479,11 @@ void BRTK::init()
         g_intel_lock = IOSimpleLockAlloc();
         if (!checkKernelArgument("-broadtekreadyoff"))
             g_ready_call = thread_call_allocate(intelReadyWork, nullptr);
+        if (checkKernelArgument("-broadtekready") && g_ready_call != nullptr) {
+            g_ready_any = true;
+            mark("broadtek-ready-any", true);
+            SYSLOG("broadtek", "link-ready reports on for any controller");
+        }
         if (checkKernelArgument("-broadtekintel")) {
             g_intel = true;
             mark("broadtek-intel", true);

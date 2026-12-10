@@ -144,6 +144,7 @@ and statuses only. `sudo ./uninstall.sh` removes the helper.
 | `-broadtekrw` | the full stage: the software resolving list, needed for Watch unlock |
 | `-broadtekintel` / `-broadtekinteloff` | force the Intel fixes on, or off (they turn on by themselves for USB vendor `8087`) |
 | `-broadtekreadyoff` | Intel: do not stand in for the link-ready reports |
+| `-broadtekready` | the link-ready reports only, on any controller (e.g. Realtek RTL8821C: BLE keyboards and mice pair) |
 | `-broadtekownrandom` | connect from the controller's random address, not the Mac's public one (see below) |
 | `-broadtekdbg` | Lilu's debug output (in a debug build) |
 
