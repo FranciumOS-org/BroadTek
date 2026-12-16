@@ -2427,6 +2427,26 @@ static UserPatcher::BinaryModPatch g_btd_intel_patches[] = {
     { CPU_TYPE_X86_64, 0, g_xconn_find, g_xconn_repl, sizeof(g_xconn_find), 0, 1, UserPatcher::FileSegment::SegmentTextText, 1 },
 };
 
+/*
+ * Realtek controllers (RTL8761B, issue #4 on the public repo): bluetoothd's
+ * HCI Read Clock with Which_Clock = 0 (the local clock) gets Connection_Handle
+ * 0x0000 back from Realtek, so bluetoothd cannot match the reply and the A2DP
+ * stream is dropped after about 3 s ("Failed to read BT clock"). Which_Clock = 1
+ * (the piconet clock) makes the controller return the real handle. The Mac is
+ * the central, so the piconet clock is the local clock.
+ *
+ * The 4 bytes are `movzx ecx, r14b` -> `xor ecx, ecx; inc ecx`, so Which_Clock
+ * is 1 in ecx. From macOS 26.7.3 (25G342), found once in the file. Any other
+ * build: nothing matches. -broadtekclockoff keeps it off.
+ */
+static const uint8_t g_clock_find[] = { 0x48,0x8b,0x55,0xe8,0x41,0x0f,0xb6,0xce,0xbf,0x9c,0x00,0x00,0x00,0x48,0x89,0xde };
+static const uint8_t g_clock_repl[] = { 0x48,0x8b,0x55,0xe8,0x31,0xc9,0xff,0xc1,0xbf,0x9c,0x00,0x00,0x00,0x48,0x89,0xde };
+static_assert(sizeof(g_clock_find) == sizeof(g_clock_repl), "a patch changes length");
+
+static UserPatcher::BinaryModPatch g_btd_clock_patches[] = {
+    { CPU_TYPE_X86_64, 0, g_clock_find, g_clock_repl, sizeof(g_clock_find), 0, 1, UserPatcher::FileSegment::SegmentTextText, 1 },
+};
+
 static UserPatcher::BinaryModInfo g_btd_mod { "/usr/sbin/bluetoothd", g_btd_patches, arrsize(g_btd_patches) };
 static UserPatcher::ProcInfo g_btd_procs[2] = {
     { "/usr/sbin/bluetoothd", sizeof("/usr/sbin/bluetoothd") - 1, 1, UserPatcher::ProcInfo::MatchExact },
@@ -2446,6 +2466,8 @@ static UserPatcher::ProcInfo g_btd_procs[2] = {
  */
 static mach_vm_address_t g_orig_cs_validate;
 static OSNumber *g_n_btd_pages;
+static bool g_clock_off;                /* -broadtekclockoff */
+static OSNumber *g_n_clock_pages;
 
 static void onCsValidatePage(vnode_t vp, memory_object_t pager, memory_object_offset_t offset,
                              const void *data, int *validated, int *tainted, int *nx)
@@ -2462,6 +2484,15 @@ static void onCsValidatePage(vnode_t vp, memory_object_t pager, memory_object_of
                                           patch.find, patch.size, patch.replace, patch.size)) {
             if (g_n_btd_pages)
                 g_n_btd_pages->addValue(1);
+        }
+    }
+    if (!g_clock_off) {
+        for (const auto &patch : g_btd_clock_patches) {
+            if (KernelPatcher::findAndReplace(const_cast<void *>(data), PAGE_SIZE,
+                                              patch.find, patch.size, patch.replace, patch.size)) {
+                if (g_n_clock_pages)
+                    g_n_clock_pages->addValue(1);
+            }
         }
     }
     if (!g_intel) return;
@@ -2554,6 +2585,8 @@ void BRTK::init()
     g_n_adv_inj_cc       = makeCounter("broadtek-adv-inj-replies");
     g_n_adv_inj_status   = makeCounter("broadtek-adv-inj-status");
     g_evtmask2_off       = checkKernelArgument("-broadtekem2off");
+    g_clock_off          = checkKernelArgument("-broadtekclockoff");
+    g_n_clock_pages      = makeCounter("broadtek-clock-pages-patched");
     g_n_evtmask2_fixed   = makeCounter("broadtek-evtmask2-fixed");
     g_n_evtmask2_listed  = makeCounter("broadtek-evtmask2-listed");
     g_n_maps_installed   = makeCounter("broadtek-maps-installed");

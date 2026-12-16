@@ -145,6 +145,8 @@ and statuses only. `sudo ./uninstall.sh` removes the helper.
 | `-broadtekintel` / `-broadtekinteloff` | force the Intel fixes on, or off (they turn on by themselves for USB vendor `8087`) |
 | `-broadtekreadyoff` | Intel: do not stand in for the link-ready reports |
 | `-broadtekready` | the link-ready reports only, on any controller (e.g. Realtek RTL8821C: BLE keyboards and mice pair) |
+| `-broadtekem2off` | do not add Set Event Mask Page 2 (0x0C63) to the supported commands, or report its refusal as success (RTL8922AE) |
+| `-broadtekclockoff` | leave bluetoothd's Read Clock alone; by default it asks for the piconet clock so Realtek controllers return the real handle (A2DP stops after about 3 s otherwise) |
 | `-broadtekownrandom` | connect from the controller's random address, not the Mac's public one (see below) |
 | `-broadtekdbg` | Lilu's debug output (in a debug build) |
 
