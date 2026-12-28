@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "bt_core.h"
+#include "../tools/map_follow.h"
 
 static int fails;
 
@@ -700,6 +701,33 @@ static void test_own_address(void)
     CHECK(c.own_to_public == 3, "three went out as public, got %u", c.own_to_public);
 }
 
+/* map_install --follow: bluetoothd's scan results. */
+static void test_follow_lines(void)
+{
+    static const uint8_t want[6] = {0x64, 0x00, 0x00, 0x00, 0x00, 0x01};
+    uint8_t addr[6] = {0};
+    char tag[7] = "";
+
+    CHECK(mfFoundDevice("Found device \"<private>\" Public 64:00:00:00:00:01, RSSI -40, "
+                        "MFR Data: 4C 00 10 07 6D 1F D1 FE 32 A1 98, x", addr, tag), "plain line");
+    CHECK(memcmp(addr, want, 6) == 0, "identity");
+    CHECK(strcmp(tag, "d1fe32") == 0, "tag %s", tag);
+
+    /* NearbyInfo after another TLV, and as the last thing on the line */
+    CHECK(mfFoundDevice("Found device \"My Public Phone\" Public 64:00:00:00:00:01 MFR Data: 4C 00 0C 02 AA BB "
+                        "10 05 01 02 0A 0B 0C", addr, tag), "second TLV, word in the name");
+    CHECK(strcmp(tag, "0a0b0c") == 0, "tag %s", tag);
+
+    /* nothing to use: no NearbyInfo, cut short, private, unresolved, other maker */
+    CHECK(!mfFoundDevice("d Public 64:00:00:00:00:01 MFR Data: 4C 00 0C 02 AA BB", addr, tag), "no TLV 0x10");
+    CHECK(!mfFoundDevice("d Public 64:00:00:00:00:01 MFR Data: 4C 00 10 07 6D 1F D1 FE", addr, tag), "cut");
+    CHECK(!mfFoundDevice("d Public 64:00:00:00:00:01 MFR Data: 4C 00 10 02 6D 1F", addr, tag), "short TLV");
+    CHECK(!mfFoundDevice("d Public <private> MFR Data: 4C 00 10 07 6D 1F D1 FE 32 A1 98", addr, tag), "private");
+    CHECK(!mfFoundDevice("d Random 64:00:00:00:00:01 MFR Data: 4C 00 10 07 6D 1F D1 FE 32", addr, tag), "random");
+    CHECK(!mfFoundDevice("d Public 64:00:00:00:00:01 MFR Data: 4D 00 10 07 6D 1F D1 FE 32", addr, tag), "maker");
+    CHECK(!mfFoundDevice("", addr, tag), "empty");
+}
+
 int main(void)
 {
     printf("BroadTek core test\n");
@@ -721,6 +749,7 @@ int main(void)
     test_install_full();
     test_install_map();
     test_own_address();
+    test_follow_lines();
     if (fails) { printf("%d failure(s)\n", fails); return 1; }
     printf("all checks passed\n");
     return 0;

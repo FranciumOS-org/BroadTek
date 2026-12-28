@@ -92,7 +92,7 @@ $(OUT)/irk_install: tools/irk_install.c tools/keychain_probe.entitlements
 # private address a device is using now. No keychain, so no entitlement.
 map-install: $(OUT)/map_install
 
-$(OUT)/map_install: tools/map_install.c
+$(OUT)/map_install: tools/map_install.c tools/map_follow.h
 	@mkdir -p $(OUT)
 	@$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Werror \
 	    -framework CoreFoundation -framework IOKit \
@@ -135,7 +135,7 @@ test: $(OUT)/hosttest
 	@$(OUT)/hosttest
 	@python3 tests/configure_test.py
 
-$(OUT)/hosttest: tests/hosttest.c $(CORE_SRCS) $(CORE_HDRS)
+$(OUT)/hosttest: tests/hosttest.c tools/map_follow.h $(CORE_SRCS) $(CORE_HDRS)
 	@mkdir -p $(OUT)
 	@$(CC) $(HOST_CFLAGS) tests/hosttest.c $(CORE_SRCS) -o $@
 	@echo "  TEST $@"

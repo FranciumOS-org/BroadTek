@@ -80,7 +80,9 @@ Change reports bluetoothd waits for) is applied only to Intel controllers so far
 
 - **Instant Hotspot.** The Mac has to connect to the iPhone at its private
   address, which needs the iPhone's key (IRK), and that key is not in the
-  Mac's keychain the way the Watch's is.
+  Mac's keychain the way the Watch's is. `tools/map_install --follow` finds the
+  address without the key and got it working on one machine, together with
+  `-broadtekrw`; see [tools/map_install.c](tools/map_install.c). Experimental.
 - **iPhone Mirroring.** BroadTek carries the link all the way through pairing,
   then macOS asks the Secure Enclave for a device certificate, and a Hackintosh
   has none. Not fixable in software.
@@ -180,7 +182,8 @@ make release DEBUG=0   # build/out/BroadTek-<version>.zip: kext, helper, install
   `_cs_validate_page` as they are loaded.
 - `efi/`: the install and uninstall scripts and the `config.plist` editor.
 - `tools/`: probes used while working this out (keychain, nearby info, the
-  advert decoder). Nothing in them is needed to use BroadTek.
+  advert decoder), and `map_install`, which follows the private address of an
+  iPhone. Nothing in them is needed to use BroadTek.
 
 The long version, including the routes that did not work and why, is in
 [docs/LE_ADVERTISING.md](docs/LE_ADVERTISING.md), [docs/DESIGN.md](docs/DESIGN.md)
