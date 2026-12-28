@@ -18,6 +18,7 @@
  * address, and the connection complete is translated back to the identity.
  *
  *     make map-install && sudo build/out/map_install [--loop] [--quiet]
+ *     sudo build/out/map_install --follow [AA:BB:CC:DD:EE:FF ...]
  *
  * Addresses are not secret -- bluetoothd prints them and ioreg carries the
  * controller's own -- and no key is read, so this needs no entitlement, only
@@ -27,13 +28,24 @@
  * what --loop is for. Reading the log is the weak part of this and it is worth
  * being honest about it: the format belongs to Apple, and a build that prints
  * the tag as <private> would stop the join working. It is a real route, not a
- * good one. */
+ * good one.
+ *
+ * --loop depends on the "Identities resolve added" line, and bluetoothd prints
+ * that for a tag only when it first learns it. On macOS 26.7.3 no new one came
+ * after the iPhone changed its address, and the mapping went stale. --follow
+ * reads every scan result instead (debug level, so only from a live stream):
+ * those name the identity and carry the current tag each time. It installs a
+ * mapping when the tag or the address behind it changes, a few seconds after
+ * the phone switches. Optional arguments limit it to those identities. */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+
+#include "map_follow.h"
 
 #define MAP_BLOB_LEN (1 + 6 + 6)
 #define MAX_PAIRS 256
@@ -281,9 +293,105 @@ static int runOnce(int quiet)
     return done;
 }
 
+/* ---- --follow ---------------------------------------------------------- */
+
+#define MAX_FOLLOWED 16
+#define FOLLOW_SWEEP_S 5
+
+struct followed {
+    uint8_t addr[6];            /* the identity, most significant byte first */
+    char    tag[7];             /* what it advertises now; empty: not seen yet */
+    uint8_t rpa[6];             /* the address last installed for it */
+    int     installed;
+};
+
+static struct followed *followedFind(struct followed *f, int *n, const uint8_t addr[6], int add)
+{
+    for (int i = 0; i < *n; i++)
+        if (memcmp(f[i].addr, addr, 6) == 0) return &f[i];
+    if (!add || *n == MAX_FOLLOWED) return NULL;
+    memset(&f[*n], 0, sizeof(f[*n]));
+    memcpy(f[*n].addr, addr, 6);
+    return &f[(*n)++];
+}
+
+static void followedInstall(struct followed *f, int n)
+{
+    struct pair air[MAX_PAIRS];
+    int n_air = readNearby(air, MAX_PAIRS, NULL);
+
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; f[i].tag[0] != '\0' && j < n_air; j++) {
+            if (strcasecmp(f[i].tag, air[j].tag) != 0 || memcmp(f[i].addr, air[j].addr, 6) == 0)
+                continue;
+            if (f[i].installed && memcmp(f[i].rpa, air[j].addr, 6) == 0) break;
+
+            uint8_t blob[MAP_BLOB_LEN] = {0};
+            blob[0] = (f[i].addr[0] & 0xc0) == 0xc0 ? 0x01 : 0x00;
+            for (int k = 0; k < 6; k++) blob[1 + k] = f[i].addr[5 - k];
+            for (int k = 0; k < 6; k++) blob[7 + k] = air[j].addr[5 - k];
+            if (install(blob)) {
+                char when[16];
+                time_t t = time(NULL);
+                strftime(when, sizeof(when), "%H:%M:%S", localtime(&t));
+                memcpy(f[i].rpa, air[j].addr, 6);
+                f[i].installed = 1;
+                printf("%s ..:%02x:%02x -> ..:%02x:%02x (tag %s): installed\n", when,
+                       f[i].addr[4], f[i].addr[5], f[i].rpa[4], f[i].rpa[5], f[i].tag);
+                fflush(stdout);
+            }
+            break;
+        }
+    }
+}
+
+static int follow(struct followed *f, int n, int all)
+{
+    FILE *log = popen("/usr/bin/log stream --level debug --style compact --predicate "
+                      "'process == \"bluetoothd\" AND eventMessage CONTAINS \"Found device\" "
+                      "AND eventMessage CONTAINS \"MFR Data: 4C 00\"' 2>/dev/null", "r");
+    char line[8192];
+    time_t swept = 0;
+
+    if (log == NULL) { perror("log stream"); return 1; }
+    while (fgets(line, sizeof(line), log) != NULL) {
+        uint8_t addr[6];
+        char tag[7];
+        time_t now = time(NULL);
+        int changed = 0;
+
+        if (mfFoundDevice(line, addr, tag)) {
+            struct followed *d = followedFind(f, &n, addr, all);
+            if (d != NULL && strcmp(d->tag, tag) != 0) {
+                memcpy(d->tag, tag, sizeof(tag));
+                changed = 1;
+            }
+        }
+        /* The kext may hear the new address a little after bluetoothd does. */
+        if (changed || now - swept >= FOLLOW_SWEEP_S) {
+            swept = now;
+            followedInstall(f, n);
+        }
+    }
+    pclose(log);
+    fprintf(stderr, "the log stream ended\n");
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     int loop = 0, quiet = 0;
+
+    if (argc > 1 && strcmp(argv[1], "--follow") == 0) {
+        static struct followed f[MAX_FOLLOWED];
+        int n = 0;
+        for (int i = 2; i < argc; i++) {
+            uint8_t addr[6];
+            if (!mfParseAddr(argv[i], addr)) { fprintf(stderr, "not an address: %s\n", argv[i]); return 2; }
+            if (followedFind(f, &n, addr, 1) == NULL) { fprintf(stderr, "at most %d\n", MAX_FOLLOWED); return 2; }
+        }
+        return follow(f, n, argc == 2);
+    }
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--loop") == 0) loop = 1;
         else if (strcmp(argv[i], "--quiet") == 0) quiet = 1;
@@ -294,7 +402,8 @@ int main(int argc, char **argv)
             printf("own address mode %d: %s\n", m, ok ? "set" : "refused");
             return ok ? 0 : 1;
         }
-        else { printf("usage: sudo %s [--loop] [--quiet] [--own 0|1|2]\n", argv[0]); return 2; }
+        else { printf("usage: sudo %s [--loop] [--quiet] [--own 0|1|2]\n"
+                    "       sudo %s --follow [address ...]\n", argv[0], argv[0]); return 2; }
     }
 
     if (!loop) {
